@@ -14,10 +14,6 @@ const SCOPE = 'EmgService'
 
 export default class EmgService extends GenericBiosignalService implements EmgDataService {
 
-    get worker () {
-        return this._worker
-    }
-
     constructor (recording: EmgResource, worker: Worker, manager?: MemoryManager) {
         super(recording, worker, manager)
         // The listener slot is synchronous while the handler is not, so the rejection has to be
@@ -27,6 +23,10 @@ export default class EmgService extends GenericBiosignalService implements EmgDa
                 Log.error(`Handling a worker message failed.`, SCOPE, e instanceof Error ? e : new Error(String(e)))
             })
         })
+    }
+
+    get worker () {
+        return this._worker
     }
 
     async handleMessage (message: WorkerResponse) {

@@ -37,7 +37,6 @@ const asError = (reason: unknown) => {
 export default class EmgRecording extends GenericBiosignalResource implements EmgResource {
     /** EMG recording events (not including property change events). */
     static readonly EVENTS = { ...GenericBiosignalResource.EVENTS, ...EmgEvents }
-
     static readonly fromSerialized = (template: Partial<EmgResource>) => {
         const resource = new EmgRecording(template.name || 'EMG Recording')
         if (template.id) {
@@ -107,6 +106,7 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
     protected _isAudioPlaying = false
     protected _samplingRate: number | null = null
     protected _service: EmgService | null = null
+    #SETTINGS = (window.__EPICURRENTS__?.RUNTIME?.SETTINGS.modules.emg as EmgModuleSettings) || null
     /**
      * Identifies the current setup run. {@link _supersedeSetup} moves it on, so a run that started under an earlier
      * value has been superseded; {@link _isSetupSuperseded} is the check.
@@ -119,7 +119,7 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
     protected _setupOwnerGeneration = -1
     /** The cache setup in progress, shared by every call to {@link _completeSetup} made while it runs. */
     protected _setupRun: Promise<void> | null = null
-    #SETTINGS = (window.__EPICURRENTS__?.RUNTIME?.SETTINGS.modules.emg as EmgModuleSettings) || null
+
     /**
      * Create a new EMG recording. It starts no worker: the service is created and set up when the recording loads,
      * and the signal cache when it is first activated after that.
@@ -204,10 +204,6 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
         }
     }
 
-    get _sensitivityGain () {
-        return this.sensitivity ? UNIT_GAIN_SENSITIVITY/this.sensitivity : 1
-    }
-
     get isAudioPlaying () {
         return this._isAudioPlaying
     }
@@ -217,6 +213,10 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
 
     get playbackPosition () {
         return this._audio.currentTime
+    }
+
+    get _sensitivityGain () {
+        return this.sensitivity ? UNIT_GAIN_SENSITIVITY/this.sensitivity : 1
     }
 
     /**
@@ -248,6 +248,20 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
         return run
     }
 
+    protected override _constructCascadeMontage (
+        name: string,
+        setup: BiosignalSetup,
+        sourceLabel: string,
+        rowCount: number,
+        pageLength: number,
+        config?: { label: string },
+    ) {
+        return new EmgCascadeMontage(
+            name, this, setup, sourceLabel, rowCount, pageLength,
+            this._memoryManager || undefined, config,
+        )
+    }
+
     /**
      * Leave the recording in `error` after a setup step failed. The reason goes first, so whatever reacts to the state
      * finds it in place. The runtime deactivates a dataset member that enters `error`; the recording deactivates
@@ -270,6 +284,98 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
      */
     protected _isSetupSuperseded (generation: number) {
         return generation !== this._setupGeneration || (this._state as string) === 'destroyed'
+    }
+
+    /**
+     * Create the service and set its worker up on the study in `_source`, which is what the recording loads with. A
+     * listed recording also builds its channels here, from the study its listing read.
+     */
+    protected async _load (_options?: ConfigStudyLoader) {
+        const source = this._source as EmgStudyContext | null
+        if (!source || !EmgRecording.isCompleteStudy(source)) {
+            Log.error(`Cannot load the EMG recording ${this.name}; its study is missing required properties.`, SCOPE)
+            this._errorReason = 'Recording study is incomplete'
+            return false
+        }
+        if (!this._channels.length) {
+            this._readSource(source)
+        }
+        // Read before the await; the check after it is against this.
+        const generation = this._loadGeneration
+        let created: EmgService | null = null
+        if (!this._service) {
+            const worker = this._getWorker?.() ?? null
+            if (!worker) {
+                Log.error(`Cannot load the EMG recording ${this.name}; there is no file worker for it.`, SCOPE)
+                this._errorReason = 'No file worker'
+                return false
+            }
+            created = new EmgService(this, worker, this._memoryManager || undefined)
+            this._service = created
+        }
+        let prepared = false
+        try {
+            prepared = !!await this._service.prepareWorker(source)
+        } catch (e: unknown) {
+            Log.error(`Preparing the EMG worker failed.`, SCOPE, asError(e))
+        }
+        // A recording unloaded or destroyed while its worker was being prepared has nothing left to set up, and its
+        // state belongs to whatever superseded the load.
+        if (this._isLoadSuperseded(generation)) {
+            this._releaseSupersededService(created)
+            return false
+        }
+        if (!this._service) {
+            return false
+        }
+        if (prepared) {
+            return true
+        }
+        this._errorReason = 'Preparing worker failed'
+        // A recording that failed to load is not loaded again, so a service created for this load would keep its
+        // worker running for nothing. The shutdown is not awaited: it waits on an answer from a worker that has just
+        // failed to give one, and the load's outcome does not depend on it.
+        if (created && this._service === created) {
+            this._service = null
+            created.destroy().catch((e: unknown) => {
+                Log.warn(`Shutting down the EMG worker after a failed load failed: ${asError(e).message}`, SCOPE)
+            })
+        }
+        return false
+    }
+
+    /**
+     * Build the channels and the durations from *source*'s metadata.
+     */
+    protected _readSource (source: EmgStudyContext) {
+        for (let i = 0; i < source.meta.nChannels; i++) {
+            this._channels.push(new EmgSourceChannel(
+                `ch_${i}`,
+                `EMG ${i+1}`,
+                i,
+                source.meta.samplingRate || 0,
+                true,
+            ))
+        }
+        this._dataDuration = source.meta.duration || 0
+        this._totalDuration = this._dataDuration // EMG recordings are continuous.
+        this._samplingRate = source.meta.samplingRate || 0
+    }
+
+    /**
+     * Shut down the service a superseded load created, so its worker does not outlive a load that set nothing up. A
+     * service the recording no longer holds has been released by whatever superseded the load, and one a later load
+     * has taken up is that load's to keep.
+     * @param created - The service the superseded load created; null when it used one the recording already had.
+     */
+    protected _releaseSupersededService (created: EmgService | null) {
+        if (!created || this._service !== created || this._loadRun || this._state === 'ready') {
+            return
+        }
+        this._service = null
+        created.destroy().catch((e: unknown) => {
+            Log.warn(`Shutting down the EMG worker of a superseded load failed: ${asError(e).message}`, SCOPE)
+        })
     }
 
     /**
@@ -372,122 +478,6 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
     }
 
     /**
-     * Create the service and set its worker up on the study in `_source`, which is what the recording loads with. A
-     * listed recording also builds its channels here, from the study its listing read.
-     */
-    protected async _load (_options?: ConfigStudyLoader) {
-        const source = this._source as EmgStudyContext | null
-        if (!source || !EmgRecording.isCompleteStudy(source)) {
-            Log.error(`Cannot load the EMG recording ${this.name}; its study is missing required properties.`, SCOPE)
-            this._errorReason = 'Recording study is incomplete'
-            return false
-        }
-        if (!this._channels.length) {
-            this._readSource(source)
-        }
-        // Read before the await; the check after it is against this.
-        const generation = this._loadGeneration
-        let created: EmgService | null = null
-        if (!this._service) {
-            const worker = this._getWorker?.() ?? null
-            if (!worker) {
-                Log.error(`Cannot load the EMG recording ${this.name}; there is no file worker for it.`, SCOPE)
-                this._errorReason = 'No file worker'
-                return false
-            }
-            created = new EmgService(this, worker, this._memoryManager || undefined)
-            this._service = created
-        }
-        let prepared = false
-        try {
-            prepared = !!await this._service.prepareWorker(source)
-        } catch (e: unknown) {
-            Log.error(`Preparing the EMG worker failed.`, SCOPE, asError(e))
-        }
-        // A recording unloaded or destroyed while its worker was being prepared has nothing left to set up, and its
-        // state belongs to whatever superseded the load.
-        if (this._isLoadSuperseded(generation)) {
-            this._releaseSupersededService(created)
-            return false
-        }
-        if (!this._service) {
-            return false
-        }
-        if (prepared) {
-            return true
-        }
-        this._errorReason = 'Preparing worker failed'
-        // A recording that failed to load is not loaded again, so a service created for this load would keep its
-        // worker running for nothing. The shutdown is not awaited: it waits on an answer from a worker that has just
-        // failed to give one, and the load's outcome does not depend on it.
-        if (created && this._service === created) {
-            this._service = null
-            created.destroy().catch((e: unknown) => {
-                Log.warn(`Shutting down the EMG worker after a failed load failed: ${asError(e).message}`, SCOPE)
-            })
-        }
-        return false
-    }
-
-    /**
-     * Build the channels and the durations from *source*'s metadata.
-     */
-    protected _readSource (source: EmgStudyContext) {
-        for (let i = 0; i < source.meta.nChannels; i++) {
-            this._channels.push(new EmgSourceChannel(
-                `ch_${i}`,
-                `EMG ${i+1}`,
-                i,
-                source.meta.samplingRate || 0,
-                true,
-            ))
-        }
-        this._dataDuration = source.meta.duration || 0
-        this._totalDuration = this._dataDuration // EMG recordings are continuous.
-        this._samplingRate = source.meta.samplingRate || 0
-    }
-
-    /**
-     * Shut down the service a superseded load created, so its worker does not outlive a load that set nothing up. A
-     * service the recording no longer holds has been released by whatever superseded the load, and one a later load
-     * has taken up is that load's to keep.
-     * @param created - The service the superseded load created; null when it used one the recording already had.
-     */
-    protected _releaseSupersededService (created: EmgService | null) {
-        if (!created || this._service !== created || this._loadRun || this._state === 'ready') {
-            return
-        }
-        this._service = null
-        created.destroy().catch((e: unknown) => {
-            Log.warn(`Shutting down the EMG worker of a superseded load failed: ${asError(e).message}`, SCOPE)
-        })
-    }
-
-    /**
-     * Supersede the setup in progress, if there is one: its run stops at its next check, and the next call to
-     * {@link _completeSetup} starts a run of its own. `unload` and `destroy` call this before anything they await,
-     * beside core's `_supersedeLoad`.
-     */
-    protected _supersedeSetup () {
-        this._setupGeneration++
-        this._setupRun = null
-    }
-
-    protected override _constructCascadeMontage (
-        name: string,
-        setup: BiosignalSetup,
-        sourceLabel: string,
-        rowCount: number,
-        pageLength: number,
-        config?: { label: string },
-    ) {
-        return new EmgCascadeMontage(
-            name, this, setup, sourceLabel, rowCount, pageLength,
-            this._memoryManager || undefined, config,
-        )
-    }
-
-    /**
      * The setup the recording's montages resolve their channels against: one setup channel per source channel, in
      * source order, so a setup channel's index is the source signal's index in the cache. Built on first use and kept,
      * since the source channels do not change after the recording is constructed.
@@ -513,6 +503,16 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
         }))
         this.setup = setup
         return setup
+    }
+
+    /**
+     * Supersede the setup in progress, if there is one: its run stops at its next check, and the next call to
+     * {@link _completeSetup} starts a run of its own. `unload` and `destroy` call this before anything they await,
+     * beside core's `_supersedeLoad`.
+     */
+    protected _supersedeSetup () {
+        this._setupGeneration++
+        this._setupRun = null
     }
 
     async addCascadeMontages (rowCount: number, pageLength: number): Promise<string[]> {
