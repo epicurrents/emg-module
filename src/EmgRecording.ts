@@ -37,7 +37,7 @@ const asError = (reason: unknown) => {
 export default class EmgRecording extends GenericBiosignalResource implements EmgResource {
     /** EMG recording events (not including property change events). */
     static readonly EVENTS = { ...GenericBiosignalResource.EVENTS, ...EmgEvents }
-    static readonly fromSerialized = (template: Partial<EmgResource>) => {
+    static fromSerialized (template: Partial<EmgResource>) {
         const resource = new EmgRecording(template.name || 'EMG Recording')
         if (template.id) {
             // Override the generated id with the template id.
@@ -90,12 +90,11 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
     }
 
     /**
-     * Whether *study* carries what a recording is built from: a name, a channel count and a sampling rate. A study
-     * missing them yields a recording with no channels and no duration, which shows as an empty viewer rather than as
-     * a failed load.
+     * Whether `study` carries what a recording is built from: a name, a channel count and a sampling rate. A study
+     * missing them yields a recording with no channels and no duration rather than a failed load.
      * @param study - The study context to check.
      */
-    static readonly isCompleteStudy = (study: EmgStudyContext) => {
+    static isCompleteStudy (study: EmgStudyContext) {
         const meta = study.meta as Partial<EmgStudyContext['meta']> | undefined
         return !!study.name && typeof meta?.nChannels === 'number' && typeof meta.samplingRate === 'number'
     }
