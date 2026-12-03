@@ -14,14 +14,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import EmgService from '../src/service/EmgService'
 import { Log } from 'scoped-event-log'
-import type { EmgResource } from '../src/types'
-import type { StudyContext, WorkerResponse } from '@epicurrents/core/types'
+import type { EmgResource, EmgStudyDescription } from '../src/types'
+import type { BiosignalHeaderRecord, StudyContext, WorkerResponse } from '@epicurrents/core/types'
 
 vi.mock('scoped-event-log', async () => (await import('./logMock')).makeLogMock())
 
-const prepareWorker = (context: object, study: StudyContext) =>
-    (EmgService.prototype as unknown as Record<string, (this: unknown, s: StudyContext) => Promise<unknown>>)
-        .prepareWorker.call(context, study)
+/** A WAV study as `EmgRecording.describeStudy` reads it: no header for the worker. */
+const wavDescription: EmgStudyDescription = {
+    channels: [{ label: 'EMG 1', name: 'ch_0', samplingRate: 1000, visible: true }],
+    dataDuration: 5,
+    formatHeader: null,
+    header: null,
+    samplingRate: 1000,
+}
+
+type PrepareWorker = (this: unknown, s: StudyContext, d: EmgStudyDescription, a?: string) => Promise<unknown>
+
+const prepareWorker = (
+    context: object, study: StudyContext, description = wavDescription, authHeader?: string
+) => (EmgService.prototype as unknown as Record<string, PrepareWorker>)
+    .prepareWorker.call(context, study, description, authHeader)
 
 const study = (files: { role: string, file?: unknown, url?: string }[]) =>
     ({ name: 'study', files } as unknown as StudyContext)
@@ -56,6 +68,31 @@ describe('prepareWorker', () => {
         ]))
         const [, params] = context._commissionWorker.mock.calls[0] as unknown as [string, Map<string, unknown>]
         expect(params.get('file')).toBe(data)
+    })
+
+    it('sends a WAV worker no header', async () => {
+        const context = makeContext()
+        await prepareWorker(context, study([{ role: 'data', file: {}, url: 'blob:emg' }]))
+        const [, params] = context._commissionWorker.mock.calls[0] as unknown as [string, Map<string, unknown>]
+        expect(params.has('header')).toBe(false)
+        expect(params.has('formatHeader')).toBe(false)
+        expect(params.has('authHeader')).toBe(false)
+    })
+
+    it('sets a biosignal reader up with the header and the format header', async () => {
+        const context = makeContext()
+        const serializable = { dataDuration: 5 }
+        const formatHeader = { reserved: 'EDF' }
+        const description: EmgStudyDescription = {
+            ...wavDescription,
+            formatHeader,
+            header: { serializable } as unknown as BiosignalHeaderRecord,
+        }
+        await prepareWorker(context, study([{ role: 'data', url: 'https://host/emg.edf' }]), description, 'Bearer x')
+        const [, params] = context._commissionWorker.mock.calls[0] as unknown as [string, Map<string, unknown>]
+        expect(params.get('header')).toBe(serializable)
+        expect(params.get('formatHeader')).toBe(formatHeader)
+        expect(params.get('authHeader')).toBe('Bearer x')
     })
 
     it('refuses a study with no data file instead of throwing on it', async () => {

@@ -57,12 +57,13 @@ export default class EmgStudyLoader extends GenericStudyLoader {
         } else if (!this._study) {
             return null
         }
-        // Create a new resource from the loaded study. The recording reads the channel count, duration and sampling
-        // rate straight off `meta`, so a study missing them is refused here rather than presenting as an empty viewer.
+        // Create a new resource from the loaded study. The recording reads its channels, duration and sampling rate
+        // off `meta` (see `EmgRecording.describeStudy`), so a study missing them is refused here rather than
+        // presenting as an empty viewer.
         if (!EmgRecording.isCompleteStudy(this._study)) {
             Log.error(
-                `Cannot construct an EMG resource from given study context; ` +
-                `it is missing required properties (name / nChannels / samplingRate).`,
+                `Cannot construct an EMG resource from given study context; it is missing required properties ` +
+                `(a name, and either nChannels with samplingRate or a channel list with a header).`,
                 SCOPE,
             )
             return null

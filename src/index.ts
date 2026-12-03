@@ -38,6 +38,7 @@ export type {
     EmgModuleSettings,
     EmgResource,
     EmgStudyContext,
+    EmgStudyDescription,
     SetupEmgWorkerResponse,
 } from '#types'
 export type { EmgModuleEvent } from '#events'

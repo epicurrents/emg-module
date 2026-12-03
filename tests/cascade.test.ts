@@ -56,6 +56,12 @@ afterEach(() => {
 })
 
 describe('addCascadeMontages', () => {
+    it('adds no cascade for a hidden signal', async () => {
+        const hidden = { ...channel('ch_1', 'EDF Annotations'), visible: false } as unknown as SourceChannel
+        const resource = recording([channel('ch_0', 'EMG'), hidden])
+        expect(await resource.addCascadeMontages(5, 0.1)).toEqual(['cascade:ch_0'])
+    })
+
     it('adds one cascade per source channel, labelled with the channel', async () => {
         const resource = recording([channel('ch_0', 'EMG 1'), channel('ch_1', 'EMG 2')])
         const added = await resource.addCascadeMontages(5, 0.1)

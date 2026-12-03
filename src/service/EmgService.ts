@@ -7,7 +7,7 @@
 
 import { GenericBiosignalService } from '@epicurrents/core'
 import type { MemoryManager, StudyContext, WorkerResponse } from '@epicurrents/core/types'
-import type { EmgDataService, EmgResource, SetupEmgWorkerResponse } from '#types'
+import type { EmgDataService, EmgResource, EmgStudyDescription, SetupEmgWorkerResponse } from '#types'
 import { Log } from 'scoped-event-log'
 
 const SCOPE = 'EmgService'
@@ -37,7 +37,14 @@ export default class EmgService extends GenericBiosignalService implements EmgDa
         return super.handleMessage(message)
     }
 
-    async prepareWorker (study: StudyContext) {
+    /**
+     * Set the worker up on the data file of `study`. A biosignal reader's worker (the EDF reader's) is set up with the
+     * study's header and format header as well, which a WAV worker has no use for and is not sent.
+     * @param study - The study to read.
+     * @param description - The study as {@link EmgRecording.describeStudy} reads it.
+     * @param authHeader - Authorization header the worker reads a remote file with, if one is needed.
+     */
+    async prepareWorker (study: StudyContext, description: EmgStudyDescription, authHeader?: string) {
         // Find the data file. A study that reaches this point without one cannot be set up, and
         // destructuring the absent entry throws a message that names neither the study nor the role.
         const dataFile = study.files.find(f => f.role === 'data')
@@ -46,13 +53,18 @@ export default class EmgService extends GenericBiosignalService implements EmgDa
             return null
         }
         const { file, url } = dataFile
-        const commission = this._commissionWorker(
-            'setup-worker',
-            new Map<string, unknown>([
-                ['file', file],
-                ['url', url],
-            ])
-        )
+        const properties = new Map<string, unknown>([
+            ['file', file],
+            ['url', url],
+        ])
+        if (description.header) {
+            properties.set('header', description.header.serializable)
+            properties.set('formatHeader', description.formatHeader)
+        }
+        if (authHeader) {
+            properties.set('authHeader', authHeader)
+        }
+        const commission = this._commissionWorker('setup-worker', properties)
         return commission.promise as Promise<SetupEmgWorkerResponse>
     }
 }

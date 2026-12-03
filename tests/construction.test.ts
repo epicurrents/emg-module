@@ -76,6 +76,81 @@ describe('the channels built from a study', () => {
     })
 })
 
+describe('the channels built from a biosignal reader study', () => {
+    /** A study shaped as the EDF reader gives it: a channel list and a header, no channel count. */
+    const edfStudy = (channels: Record<string, unknown>[], header: Record<string, unknown> = {}) => ({
+        name: 'Study',
+        meta: {
+            channels,
+            header: { dataDuration: 20, maxSamplingRate: 48000, serializable: {}, ...header },
+            formatHeader: { reserved: '' },
+        },
+        files: [{ role: 'data', file: null, url: 'https://host/emg.edf' }],
+    } as unknown as EmgStudyContext)
+
+    it('takes the labels, names and rates the reader gives', () => {
+        const recording = new EmgRecording('rec', edfStudy([
+            { label: 'EMG1', name: 'EMG1', samplingRate: 48000 },
+            { label: 'EMG2', name: 'EMG2', samplingRate: 24000 },
+        ]))
+        expect(recording.channels.map(c => c.label)).toEqual(['EMG1', 'EMG2'])
+        expect(recording.channels.map(c => c.name)).toEqual(['EMG1', 'EMG2'])
+        expect(recording.channels.map(c => c.samplingRate)).toEqual([48000, 24000])
+        expect(recording.channels.map(c => c.index)).toEqual([0, 1])
+    })
+
+    it('keeps an annotation signal in its place but hidden', () => {
+        const recording = new EmgRecording('rec', edfStudy([
+            { label: 'EMG', samplingRate: 48000, modality: 'signal' },
+            { label: 'EDF Annotations', samplingRate: 640, modality: 'meta' },
+        ]))
+        expect(recording.channels.map(c => [c.label, c.index, c.visible])).toEqual([
+            ['EMG', 0, true],
+            ['EDF Annotations', 1, false],
+        ])
+    })
+
+    it('takes the duration and the playback rate from the header', () => {
+        const recording = new EmgRecording('rec', edfStudy([{ label: 'EMG', samplingRate: 48000 }]))
+        expect(recording.dataDuration).toBe(20)
+        expect(recording.totalDuration).toBe(20)
+        expect(recording.samplingRate).toBe(48000)
+    })
+
+    it('numbers a channel the reader leaves unnamed', () => {
+        const recording = new EmgRecording('rec', edfStudy([{ samplingRate: 1000 }]))
+        expect(recording.channels[0].label).toBe('EMG 1')
+        expect(recording.channels[0].name).toBe('ch_0')
+    })
+
+    it('falls back on the fastest channel when the header gives no rate', () => {
+        const recording = new EmgRecording('rec', edfStudy(
+            [{ label: 'A', samplingRate: 1000 }, { label: 'B', samplingRate: 4000 }],
+            { maxSamplingRate: 0 },
+        ))
+        expect(recording.samplingRate).toBe(4000)
+    })
+
+    it('reads a study with neither shape as incomplete', () => {
+        const incomplete = { name: 'Study', meta: { channels: [] }, files: [] } as unknown as EmgStudyContext
+        expect(EmgRecording.isCompleteStudy(incomplete)).toBe(false)
+        expect(EmgRecording.isCompleteStudy({ ...incomplete, name: '' })).toBe(false)
+        expect(new EmgRecording('rec', incomplete).channels.length).toBe(0)
+    })
+
+    it('hands the worker the header and the format header when it loads', async () => {
+        const prepare = vi.spyOn(EmgService.prototype, 'prepareWorker')
+            .mockResolvedValue({ length: 20, samplingRate: 1 })
+        const study = edfStudy([{ label: 'EMG', samplingRate: 48000 }])
+        const recording = new EmgRecording('rec', study, vi.fn(workerStub))
+        expect(await recording.load({ authHeader: 'Bearer x' })).toBe(true)
+        const [, description, authHeader] = prepare.mock.calls[0]
+        expect(description.header).toBe(study.meta.header)
+        expect(description.formatHeader).toBe((study.meta as unknown as { formatHeader: object }).formatHeader)
+        expect(authHeader).toBe('Bearer x')
+    })
+})
+
 describe('loading', () => {
     it('starts no worker when the recording is created', () => {
         const getWorker = vi.fn(workerStub)

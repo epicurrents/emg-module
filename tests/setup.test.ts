@@ -45,6 +45,7 @@ const makeContext = (over: Record<string, unknown> = {}) => ({
         getSignals: vi.fn().mockResolvedValue(null),
     } as Record<string, unknown> | null,
     channels: [{ samplingRate: 1000 }, { samplingRate: 1000 }],
+    _channels: [{ visible: true }, { visible: true }] as { visible: boolean }[],
     state: '' as string,
     errorReason: '' as string,
     isActive: true,
@@ -168,6 +169,21 @@ describe('_completeSetup', () => {
         // Every channel in one call: a call per channel would leave only the last one audible.
         expect(context.setAudioSignals).toHaveBeenCalledTimes(1)
         expect(context.setAudioSignals).toHaveBeenCalledWith(10, 1000, left, right)
+    })
+
+    it('leaves a hidden signal out of the audio buffer', async () => {
+        const muscle = new Float32Array([1, 2])
+        const annotations = new Float32Array([0, 0])
+        const context = makeContext({
+            _channels: [{ visible: true }, { visible: false }],
+            _service: {
+                isReady: false,
+                requestMemory: vi.fn().mockResolvedValue(true),
+                getSignals: vi.fn().mockResolvedValue({ signals: [{ data: muscle }, { data: annotations }] }),
+            },
+        })
+        await completeSetup(context)
+        expect(context.setAudioSignals).toHaveBeenCalledWith(10, 1000, muscle)
     })
 
     it('leaves the audio buffer alone when the service returns no signals', async () => {

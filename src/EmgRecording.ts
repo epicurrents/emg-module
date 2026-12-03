@@ -7,11 +7,19 @@
 
 import { BiosignalAudio, BiosignalMutex, GenericBiosignalResource, GenericBiosignalSetup } from '@epicurrents/core'
 import EmgService from '#service/EmgService'
-import type { BiosignalSetup, ConfigStudyLoader, MemoryManager, SetupChannel } from '@epicurrents/core/types'
+import type {
+    BiosignalChannel,
+    BiosignalHeaderRecord,
+    BiosignalSetup,
+    ConfigStudyLoader,
+    MemoryManager,
+    SetupChannel,
+    StudyContext,
+} from '@epicurrents/core/types'
 import type {
     EmgModuleSettings,
     EmgResource,
-    EmgStudyContext,
+    EmgStudyDescription,
 } from '#types'
 import EmgCascadeMontage from '#components/EmgCascadeMontage'
 import EmgSourceChannel from '#components/EmgSourceChannel'
@@ -37,6 +45,54 @@ const asError = (reason: unknown) => {
 export default class EmgRecording extends GenericBiosignalResource implements EmgResource {
     /** EMG recording events (not including property change events). */
     static readonly EVENTS = { ...GenericBiosignalResource.EVENTS, ...EmgEvents }
+    /**
+     * Read what a recording is built from out of `study`, in either shape an importer gives: the WAV reader's channel
+     * count, sampling rate and duration, or a biosignal reader's channel list and header (the EDF reader's). Returns
+     * null for a study without a name or with neither, which would yield a recording with no channels and no
+     * duration rather than a failed load.
+     * @param study - The study context to read.
+     */
+    static describeStudy (study: StudyContext): EmgStudyDescription | null {
+        const meta = study.meta as Record<string, unknown> | undefined
+        if (!study.name || !meta) {
+            return null
+        }
+        if (typeof meta.nChannels === 'number' && typeof meta.samplingRate === 'number') {
+            const samplingRate = meta.samplingRate
+            return {
+                channels: Array.from({ length: meta.nChannels }, (_, i) => ({
+                    label: `EMG ${i+1}`,
+                    name: `ch_${i}`,
+                    samplingRate,
+                    visible: true,
+                })),
+                dataDuration: typeof meta.duration === 'number' ? meta.duration : 0,
+                formatHeader: null,
+                header: null,
+                samplingRate,
+            }
+        }
+        if (Array.isArray(meta.channels) && meta.header) {
+            const header = meta.header as BiosignalHeaderRecord
+            // Every signal the reader serves becomes a channel, so a channel's index is its signal's index in the
+            // worker's cache. A signal the reader marks as metadata (an EDF+ annotation signal) is kept hidden.
+            const channels = (meta.channels as Partial<BiosignalChannel>[]).map((ch, i) => ({
+                label: ch.label || `EMG ${i+1}`,
+                name: ch.name || `ch_${i}`,
+                samplingRate: ch.samplingRate || 0,
+                visible: ch.modality !== 'meta',
+            }))
+            return {
+                channels,
+                dataDuration: header.dataDuration || 0,
+                formatHeader: (meta.formatHeader as object | undefined) || null,
+                header,
+                samplingRate: header.maxSamplingRate
+                    || Math.max(0, ...channels.filter(ch => ch.visible).map(ch => ch.samplingRate)),
+            }
+        }
+        return null
+    }
     static fromSerialized (template: Partial<EmgResource>) {
         const resource = new EmgRecording(template.name || 'EMG Recording')
         if (template.id) {
@@ -90,13 +146,11 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
     }
 
     /**
-     * Whether `study` carries what a recording is built from: a name, a channel count and a sampling rate. A study
-     * missing them yields a recording with no channels and no duration rather than a failed load.
+     * Whether `study` carries what a recording is built from; see {@link describeStudy}.
      * @param study - The study context to check.
      */
-    static isCompleteStudy (study: EmgStudyContext) {
-        const meta = study.meta as Partial<EmgStudyContext['meta']> | undefined
-        return !!study.name && typeof meta?.nChannels === 'number' && typeof meta.samplingRate === 'number'
+    static isCompleteStudy (study: StudyContext) {
+        return EmgRecording.describeStudy(study) !== null
     }
 
     protected _audio: BiosignalAudio
@@ -123,13 +177,13 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
      * Create a new EMG recording. It starts no worker: the service is created and set up when the recording loads,
      * and the signal cache when it is first activated after that.
      * @param name - Recording name; this will be displayed in the UI.
-     * @param source - Recording source as a study context; absent for a listed recording until its study is read.
+     * @param source - Recording source as a study context in either shape {@link describeStudy} reads; absent for a listed recording until its study is read.
      * @param getWorker - Gives the worker for the EMG service when the recording loads; without one it has no service.
      * @param memoryManager - Shared-memory manager; kept only while `emg.useMemoryManager` is on, the same setting that gives the study a reader worker that can only serve a shared cache.
      */
     constructor (
         name: string,
-        source?: EmgStudyContext,
+        source?: StudyContext,
         getWorker?: () => Worker | null,
         memoryManager?: MemoryManager
     ) {
@@ -289,9 +343,10 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
      * Create the service and set its worker up on the study in `_source`, which is what the recording loads with. A
      * listed recording also builds its channels here, from the study its listing read.
      */
-    protected async _load (_options?: ConfigStudyLoader) {
-        const source = this._source as EmgStudyContext | null
-        if (!source || !EmgRecording.isCompleteStudy(source)) {
+    protected async _load (options?: ConfigStudyLoader) {
+        const source = this._source
+        const description = source ? EmgRecording.describeStudy(source) : null
+        if (!source || !description) {
             Log.error(`Cannot load the EMG recording ${this.name}; its study is missing required properties.`, SCOPE)
             this._errorReason = 'Recording study is incomplete'
             return false
@@ -314,7 +369,7 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
         }
         let prepared = false
         try {
-            prepared = !!await this._service.prepareWorker(source)
+            prepared = !!await this._service.prepareWorker(source, description, options?.authHeader)
         } catch (e: unknown) {
             Log.error(`Preparing the EMG worker failed.`, SCOPE, asError(e))
         }
@@ -344,21 +399,20 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
     }
 
     /**
-     * Build the channels and the durations from *source*'s metadata.
+     * Build the channels and the durations from *source*'s metadata, read by {@link describeStudy}.
+     * @param source - A study that passes {@link isCompleteStudy}.
      */
-    protected _readSource (source: EmgStudyContext) {
-        for (let i = 0; i < source.meta.nChannels; i++) {
-            this._channels.push(new EmgSourceChannel(
-                `ch_${i}`,
-                `EMG ${i+1}`,
-                i,
-                source.meta.samplingRate || 0,
-                true,
-            ))
+    protected _readSource (source: StudyContext) {
+        const description = EmgRecording.describeStudy(source)
+        if (!description) {
+            return
         }
-        this._dataDuration = source.meta.duration || 0
+        description.channels.forEach((ch, i) => {
+            this._channels.push(new EmgSourceChannel(ch.name, ch.label, i, ch.samplingRate, ch.visible))
+        })
+        this._dataDuration = description.dataDuration
         this._totalDuration = this._dataDuration // EMG recordings are continuous.
-        this._samplingRate = source.meta.samplingRate || 0
+        this._samplingRate = description.samplingRate
     }
 
     /**
@@ -468,10 +522,11 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
             return this._releaseSupersededSetup()
         }
         if (signals) {
+            // A hidden signal holds no muscle activity to listen to.
             this.setAudioSignals(
                 this._dataDuration,
                 this._samplingRate || 0,
-                ...signals.signals.map(s => s.data)
+                ...signals.signals.filter((_s, i) => this._channels[i]?.visible !== false).map(s => s.data)
             )
         }
     }
@@ -521,6 +576,10 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
         const setup = this._sourceSetup()
         const added: string[] = []
         for (const chan of setup.channels) {
+            // A hidden signal holds no muscle activity to page through.
+            if (this._channels[chan.index]?.visible === false) {
+                continue
+            }
             const name = `cascade:${chan.name}`
             if (this.montages.some(m => m.name === name)) {
                 added.push(name)

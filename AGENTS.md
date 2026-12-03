@@ -60,7 +60,7 @@ When adding a branch to the runtime module, note that core's three filter setter
 
 ## Two paths build the channels, and they must agree
 
-`EmgRecording._readSource` builds channels from `source.meta.nChannels`, from the constructor for a study already read and from `_load` for a listed one; `EmgRecording.fromSerialized` builds them from the template's channel list, keeping every channel that carries a signal. **Neither path may truncate.** They disagreed once — the deserialiser kept one channel — which meant a recording's channel count depended on whether it had been through a serialisation round trip.
+`EmgRecording._readSource` builds channels from the study `EmgRecording.describeStudy` reads, one per channel the study declares, from the constructor for a study already read and from `_load` for a listed one; `EmgRecording.fromSerialized` builds them from the template's channel list, keeping every channel that carries a signal. **Neither path may truncate.** They disagreed once — the deserialiser kept one channel — which meant a recording's channel count depended on whether it had been through a serialisation round trip.
 
 The fallback names and labels are positional: `channel_<i>` and `Ch <i+1>`, indexed over every mapped channel rather than over the unnamed ones, so a named channel still advances its neighbours' numbering.
 

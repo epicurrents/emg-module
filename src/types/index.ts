@@ -8,6 +8,7 @@
 import type {
     BaseModuleSettings,
     BiosignalDataService,
+    BiosignalHeaderRecord,
     BiosignalResource,
     CommonBiosignalSettings,
     StudyContext,
@@ -70,7 +71,9 @@ export interface EmgResource extends BiosignalResource {
 }
 
 /**
- * EMG study context with the meta properties that every EMG recording should have.
+ * EMG study context as the WAV reader gives it: the channel count, the sampling rate and the duration in `meta`. A
+ * biosignal reader such as the EDF reader gives a channel list and a header instead; {@link EmgStudyDescription} is
+ * what a recording reads from either.
  */
 export type EmgStudyContext = StudyContext & {
     meta: StudyContext['meta'] & {
@@ -78,6 +81,33 @@ export type EmgStudyContext = StudyContext & {
         nChannels: number
         samplingRate: number
     }
+}
+
+/**
+ * What an EMG recording is built from, read from either shape of study an importer gives.
+ */
+export type EmgStudyDescription = {
+    /** The source channels in the order the reader serves their signals. */
+    channels: {
+        /** Label shown for the channel: the reader's own, or `EMG <n>` where the source names none. */
+        label: string
+        name: string
+        /** Sampling rate in hertz. */
+        samplingRate: number
+        /**
+         * False for a signal the reader serves that holds no muscle activity, such as an EDF+ annotation signal. It
+         * keeps its place, so the indices still match the worker's cache, but is not drawn or played.
+         */
+        visible: boolean
+    }[]
+    /** Duration of the signal data in seconds. */
+    dataDuration: number
+    /** The reader's own header (the EDF header), which its worker is set up with; null for a WAV study. */
+    formatHeader: object | null
+    /** The biosignal header a biosignal reader's worker is set up with; null for a WAV study. */
+    header: BiosignalHeaderRecord | null
+    /** Sampling rate in hertz that audio plays back at: the highest of the channels'. */
+    samplingRate: number
 }
 
 export type SetupEmgWorkerResponse = {
