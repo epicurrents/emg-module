@@ -464,7 +464,7 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
         this._setupOwnerGeneration = generation
         this.dispatchEvent(EmgRecording.EVENTS.INITIAL_SETUP, 'before')
         if (this._memoryManager) {
-            // Floats the mutex needs for the whole recording: one cell for the master lock, five for
+            // Floats the mutex needs for the whole recording: one cell for the lock of its region, five for
             // the mutex meta fields (allocated, start, end, data unit duration, window epoch), then
             // per channel its samples plus that channel's own meta header. The samples cover the whole data units
             // the mutex lays out, not just the recording's own length.
