@@ -12,8 +12,10 @@
  */
 
 import { describe, expect, it } from 'vitest'
+import EmgRecording from '../src/EmgRecording'
 import EmgEvent from '../src/components/EmgEvent'
 import EmgLabel from '../src/components/EmgLabel'
+import { installRuntimeGlobal } from './runtimeGlobal'
 import type { AnnotationEventTemplate, AnnotationLabelTemplate } from '@epicurrents/core/types'
 
 const eventTemplate = (over: Partial<AnnotationEventTemplate> = {}) => ({
@@ -96,5 +98,22 @@ describe('EmgLabel.fromTemplate', () => {
         const label = EmgLabel.fromTemplate(labelTemplate({ annotator: 'reader-2', value: 'noise' }))
         expect(label.annotator).toBe('reader-2')
         expect(label.value).toBe('noise')
+    })
+})
+
+describe('EmgRecording annotations from a template', () => {
+    it('are of the EMG classes, which core builds annotation sets with', () => {
+        const removeRuntimeGlobal = installRuntimeGlobal()
+        const recording = new EmgRecording('rec')
+        removeRuntimeGlobal()
+        expect(recording.addAnnotationSets({
+            events: [eventTemplate({ codes: { hed: 'x' }, start: 3 })], id: 'a', label: 'Rater A',
+            labels: [labelTemplate()],
+        })).toBe(true)
+        const [, set] = recording.annotationSets
+        expect(set.events[0]).toBeInstanceOf(EmgEvent)
+        expect(set.events[0]).toMatchObject({ annotator: 'Rater A', codes: { hed: 'x' }, locked: true, start: 3 })
+        expect(set.labels[0]).toBeInstanceOf(EmgLabel)
+        expect(recording.events).toHaveLength(0)
     })
 })

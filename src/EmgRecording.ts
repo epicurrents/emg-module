@@ -8,6 +8,8 @@
 import { BiosignalAudio, BiosignalMutex, GenericBiosignalResource, GenericBiosignalSetup } from '@epicurrents/core'
 import EmgService from '#service/EmgService'
 import type {
+    AnnotationEventTemplate,
+    AnnotationLabelTemplate,
     BiosignalChannel,
     BiosignalHeaderRecord,
     BiosignalSetup,
@@ -22,6 +24,8 @@ import type {
     EmgStudyDescription,
 } from '#types'
 import EmgCascadeMontage from '#components/EmgCascadeMontage'
+import EmgEvent from '#components/EmgEvent'
+import EmgLabel from '#components/EmgLabel'
 import EmgSourceChannel from '#components/EmgSourceChannel'
 import { AssetEvents, BiosignalResourceEvents } from '@epicurrents/core/events'
 import { EmgEvents } from '#events'
@@ -315,6 +319,10 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
         )
     }
 
+    protected override _eventFromTemplate (template: AnnotationEventTemplate) {
+        return EmgEvent.fromTemplate(template)
+    }
+
     /**
      * Leave the recording in `error` after a setup step failed. The reason goes first, so whatever reacts to the state
      * finds it in place. The runtime deactivates a dataset member that enters `error`; the recording deactivates
@@ -337,6 +345,10 @@ export default class EmgRecording extends GenericBiosignalResource implements Em
      */
     protected _isSetupSuperseded (generation: number) {
         return generation !== this._setupGeneration || (this._state as string) === 'destroyed'
+    }
+
+    protected override _labelFromTemplate (template: AnnotationLabelTemplate) {
+        return EmgLabel.fromTemplate(template)
     }
 
     /**
